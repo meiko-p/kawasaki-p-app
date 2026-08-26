@@ -158,7 +158,8 @@ function createInitialDetail(initialQuantity = 0) {
 }
 
 function getBindingTarget(detail) {
-  const eligibleSize = detail.size === 'A5' || detail.size === 'A6';
+  const eligibleSize =
+    detail.size === 'A4' || detail.size === 'A5' || detail.size === 'A6';
   if (!eligibleSize) return '';
 
   if (
@@ -179,7 +180,7 @@ function getBindingTarget(detail) {
 }
 
 function getRecommendedBindingMethods(detail) {
-  if (!(detail.size === 'A5' || detail.size === 'A6')) return [];
+  if (!(detail.size === 'A4' || detail.size === 'A5' || detail.size === 'A6')) return [];
   if (detail.detail_type === '表紙') return [COVER_BINDING_METHOD];
   if (detail.detail_type === '本文') return [BODY_BINDING_METHOD];
   return [];
@@ -188,7 +189,7 @@ function getRecommendedBindingMethods(detail) {
 function coverBindingUnitPrice(size, quantity) {
   const qty = nonNegativeInteger(quantity);
 
-  if (size === 'A5') {
+  if (size === 'A4' || size === 'A5') {
     if (qty <= 2000) return 19;
     if (qty <= 5000) return 18;
     if (qty <= 10000) return 16;
@@ -207,7 +208,7 @@ function coverBindingUnitPrice(size, quantity) {
 function bodyBindingUnitPrice(size, quantity) {
   const qty = nonNegativeInteger(quantity);
 
-  if (size === 'A5') {
+  if (size === 'A4' || size === 'A5') {
     if (qty <= 2000) return 2.5;
     if (qty <= 5000) return 2.0;
     if (qty <= 10000) return 1.6;
@@ -613,7 +614,7 @@ export default function EstimateForm({
 
   const enableBindingAutoCalculation = () => {
     if (!autoFinishing.eligible) {
-      setError('A5/A6で、表紙または本文に対応した製本方法を選択してください');
+      setError('A4/A5/A6で、表紙または本文に対応した製本方法を選択してください');
       return;
     }
 
@@ -631,7 +632,7 @@ export default function EstimateForm({
 
   const enableShippingAutoCalculation = () => {
     if (autoFinishing.target !== 'COVER') {
-      setError('発送費の自動計算は、A5/A6の表紙で「マットPP加工＆無線綴じ（巻取り）」を選択した場合のみ使用できます');
+      setError('発送費の自動計算は、A4/A5/A6の表紙で「マットPP加工＆無線綴じ（巻取り）」を選択した場合のみ使用できます');
       return;
     }
 
@@ -778,7 +779,7 @@ export default function EstimateForm({
           見積明細（計算・追加）
         </Typography>
         <Typography variant="body2" color="text.secondary">
-          計画書の印刷手配数を数量の初期値として表示します。A6の製版・印刷は2丁製本として32P基準で台数計算します。
+          計画書の印刷手配数を数量の初期値として表示します。製本・発送の自動計算はA4・A5・A6に対応し、A4はA5と同じ単価表を使用します。A6の製版・印刷は2丁製本として32P基準で台数計算します。
         </Typography>
       </Box>
 
@@ -988,13 +989,13 @@ export default function EstimateForm({
                   helperText={
                     recommendedBindingMethods.length > 0
                       ? `推奨選択：${recommendedBindingMethods.join(' / ')}。自由入力も可能です。`
-                      : 'A5/A6の表紙・本文以外は自由入力です。'
+                      : 'A4/A5/A6の表紙・本文以外は自由入力です。'
                   }
                 />
               )}
             />
 
-            {(newDetail.size === 'A5' || newDetail.size === 'A6') &&
+            {(newDetail.size === 'A4' || newDetail.size === 'A5' || newDetail.size === 'A6') &&
               (newDetail.detail_type === '表紙' || newDetail.detail_type === '本文') && (
                 <>
                   <Typography fontWeight={700}>製本利益</Typography>

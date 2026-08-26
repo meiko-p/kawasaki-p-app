@@ -10,8 +10,13 @@ import {
   Chip,
   CircularProgress,
   Divider,
+  FormControl,
   FormControlLabel,
+  InputLabel,
+  MenuItem,
+  Pagination,
   Paper,
+  Select,
   Stack,
   Table,
   TableBody,
@@ -19,6 +24,7 @@ import {
   TableHead,
   TableRow,
   TextField,
+  Tooltip,
   Typography,
 } from '@mui/material';
 
@@ -32,7 +38,8 @@ const PRODUCT_TYPE_LABELS = {
   OTHER: 'その他',
 };
 
-const PRICE_CHANGE_ROWS_PER_PAGE = 14;
+const PRICE_CHANGE_ROWS_PER_PAGE = 12;
+const PAGE_SIZE_OPTIONS = [25, 50, 100];
 
 function productTypeLabel(value) {
   return PRODUCT_TYPE_LABELS[value] || String(value || '');
@@ -72,6 +79,36 @@ function yen(value) {
 function formatReiwaDate(date = new Date()) {
   const reiwaYear = Math.max(1, date.getFullYear() - 2018);
   return `令和${String(reiwaYear).padStart(2, '0')}年${date.getMonth() + 1}月${date.getDate()}日`;
+}
+
+function normalizeSchedule(value) {
+  if (!value) return [];
+  if (Array.isArray(value)) return value;
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function firstDeliveryDate(value) {
+  const schedule = normalizeSchedule(value);
+  const found = schedule.find((row) => String(row?.date || '').trim() !== '');
+  return String(found?.date || '').trim();
+}
+
+function formatDeliveryDateJa(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return '未設定';
+
+  const matched = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!matched) return raw;
+
+  return `${Number(matched[2])}月${Number(matched[3])}日`;
 }
 
 function colorSlash(detail) {
@@ -134,6 +171,22 @@ function chunkRows(rows, size) {
   return chunks;
 }
 
+function paginate(rows, page, pageSize) {
+  const start = Math.max(0, (page - 1) * pageSize);
+  return rows.slice(start, start + pageSize);
+}
+
+function pageCountFor(rows, pageSize) {
+  return Math.max(1, Math.ceil(rows.length / pageSize));
+}
+
+function createClientKey(prefix = 'entry') {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 function downloadBlob(blob, fileName) {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
@@ -145,6 +198,58 @@ function downloadBlob(blob, fileName) {
   URL.revokeObjectURL(url);
 }
 
+function PageControls({
+  count,
+  page,
+  pageSize,
+  onPageChange,
+  onPageSizeChange,
+  label,
+}) {
+  const pageCount = Math.max(1, Math.ceil(count / pageSize));
+
+  return (
+    <Stack
+      direction={{ xs: 'column', md: 'row' }}
+      spacing={1.5}
+      alignItems={{ md: 'center' }}
+      justifyContent="space-between"
+    >
+      <Typography variant="body2" color="text.secondary">
+        {label}：{count.toLocaleString('ja-JP')}件
+      </Typography>
+
+      <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
+        <FormControl size="small" sx={{ minWidth: 120 }}>
+          <InputLabel id={`${label}-page-size-label`}>1頁の件数</InputLabel>
+          <Select
+            labelId={`${label}-page-size-label`}
+            label="1頁の件数"
+            value={pageSize}
+            onChange={(event) => onPageSizeChange(Number(event.target.value))}
+          >
+            {PAGE_SIZE_OPTIONS.map((value) => (
+              <MenuItem key={value} value={value}>
+                {value}件
+              </MenuItem>
+            ))}
+          </Select>
+        </FormControl>
+
+        <Pagination
+          count={pageCount}
+          page={Math.min(page, pageCount)}
+          onChange={(_event, value) => onPageChange(value)}
+          color="primary"
+          showFirstButton
+          showLastButton
+          size="small"
+        />
+      </Stack>
+    </Stack>
+  );
+}
+
 function PriceChangePdfPage({ rows, pageNumber, pageCount }) {
   const total = rows.reduce((sum, row) => sum + row.amount, 0);
   const blankRows = Array.from(
@@ -154,11 +259,24 @@ function PriceChangePdfPage({ rows, pageNumber, pageCount }) {
 
   const cellStyle = {
     border: '1px solid #222',
-    padding: '1.6mm 1mm',
+    padding: '1.55mm 0.7mm',
     verticalAlign: 'middle',
-    lineHeight: 1.35,
+    lineHeight: 1.3,
     wordBreak: 'break-word',
   };
+
+  const headers = [
+    'No',
+    '注文番号',
+    '納品日',
+    '品番',
+    '商品名',
+    '商品種類',
+    '仕様',
+    '数量',
+    '単価',
+    '金額',
+  ];
 
   return (
     <div
@@ -166,7 +284,7 @@ function PriceChangePdfPage({ rows, pageNumber, pageCount }) {
       style={{
         width: '210mm',
         minHeight: '297mm',
-        padding: '13mm 10mm 10mm',
+        padding: '13mm 8mm 9mm',
         boxSizing: 'border-box',
         background: '#fff',
         color: '#111',
@@ -226,29 +344,28 @@ function PriceChangePdfPage({ rows, pageNumber, pageCount }) {
           width: '100%',
           borderCollapse: 'collapse',
           tableLayout: 'fixed',
-          fontSize: '7.8pt',
+          fontSize: '7.1pt',
         }}
       >
         <colgroup>
-          <col style={{ width: '4%' }} />
-          <col style={{ width: '13%' }} />
-          <col style={{ width: '13%' }} />
+          <col style={{ width: '3.5%' }} />
+          <col style={{ width: '10.5%' }} />
+          <col style={{ width: '8.5%' }} />
           <col style={{ width: '12%' }} />
-          <col style={{ width: '9%' }} />
-          <col style={{ width: '23%' }} />
-          <col style={{ width: '8%' }} />
-          <col style={{ width: '8%' }} />
           <col style={{ width: '10%' }} />
+          <col style={{ width: '8%' }} />
+          <col style={{ width: '21.5%' }} />
+          <col style={{ width: '7%' }} />
+          <col style={{ width: '8.5%' }} />
+          <col style={{ width: '10.5%' }} />
         </colgroup>
         <thead>
           <tr style={{ background: '#f0f0f0' }}>
-            {['No', '注文番号', '品番', '商品名', '商品種類', '仕様', '数量', '単価', '金額'].map(
-              (label) => (
-                <th key={label} style={{ ...cellStyle, textAlign: 'center', fontWeight: 700 }}>
-                  {label}
-                </th>
-              ),
-            )}
+            {headers.map((label) => (
+              <th key={label} style={{ ...cellStyle, textAlign: 'center', fontWeight: 700 }}>
+                {label}
+              </th>
+            ))}
           </tr>
         </thead>
         <tbody>
@@ -258,10 +375,13 @@ function PriceChangePdfPage({ rows, pageNumber, pageCount }) {
                 {(pageNumber - 1) * PRICE_CHANGE_ROWS_PER_PAGE + index + 1}
               </td>
               <td style={cellStyle}>{row.orderNo || '未設定'}</td>
+              <td style={{ ...cellStyle, textAlign: 'center' }}>
+                {formatDeliveryDateJa(row.deliveryDate)}
+              </td>
               <td style={cellStyle}>{row.productCode}</td>
               <td style={cellStyle}>{row.productName || '-'}</td>
               <td style={cellStyle}>{row.productTypeLabel}</td>
-              <td style={{ ...cellStyle, fontSize: '7pt' }}>{row.specification}</td>
+              <td style={{ ...cellStyle, fontSize: '6.7pt' }}>{row.specification}</td>
               <td style={{ ...cellStyle, textAlign: 'right' }}>
                 {row.quantity.toLocaleString('ja-JP')}
               </td>
@@ -276,7 +396,7 @@ function PriceChangePdfPage({ rows, pageNumber, pageCount }) {
 
           {blankRows.map((index) => (
             <tr key={`blank-${index}`} style={{ height: '10mm' }}>
-              {Array.from({ length: 9 }, (_, cellIndex) => (
+              {Array.from({ length: headers.length }, (_, cellIndex) => (
                 <td key={cellIndex} style={cellStyle} />
               ))}
             </tr>
@@ -294,9 +414,7 @@ function PriceChangePdfPage({ rows, pageNumber, pageCount }) {
         }}
       >
         <div>＜消費税別途＞</div>
-        <div style={{ fontWeight: 700 }}>
-          この頁の合計：¥{formatMoney(total)}
-        </div>
+        <div style={{ fontWeight: 700 }}>この頁の合計：¥{formatMoney(total)}</div>
         <div>
           {pageNumber} / {pageCount}頁
         </div>
@@ -312,9 +430,17 @@ export default function Products() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [query, setQuery] = useState('');
+
   const [rows, setRows] = useState([]);
   const [drafts, setDrafts] = useState({});
+  const [changeEntries, setChangeEntries] = useState([]);
+
+  const [masterQuery, setMasterQuery] = useState('');
+  const [changeQuery, setChangeQuery] = useState('');
+  const [masterPage, setMasterPage] = useState(1);
+  const [masterPageSize, setMasterPageSize] = useState(25);
+  const [changePage, setChangePage] = useState(1);
+  const [changePageSize, setChangePageSize] = useState(25);
 
   const priceListPdfRef = useRef(null);
   const priceChangePdfRef = useRef(null);
@@ -345,12 +471,6 @@ export default function Products() {
             price_source_total,
             latest_kawasaki_order_no,
             latest_delivery_factory,
-            price_change_selected,
-            price_change_order_no,
-            price_change_unit_price,
-            price_change_quantity,
-            price_change_note,
-            price_change_updated_at,
             active,
             plan_registered,
             updated_at
@@ -359,7 +479,7 @@ export default function Products() {
         .eq('active', true)
         .eq('plan_registered', true)
         .order('product_code', { ascending: true })
-        .limit(1000);
+        .limit(2000);
 
       if (productError) throw productError;
 
@@ -371,11 +491,11 @@ export default function Products() {
         const { data, error: estimateError } = await supabase
           .from('estimates')
           .select(
-            'id, product_id, created_at, quote_quantity, quote_unit_price, quote_total_amount, kawasaki_order_no, delivery_factory',
+            'id, product_id, created_at, quote_quantity, quote_unit_price, quote_total_amount, kawasaki_order_no, delivery_factory, delivery_schedule',
           )
           .in('product_id', productIds)
           .order('created_at', { ascending: false })
-          .limit(5000);
+          .limit(10000);
 
         if (estimateError) throw estimateError;
         estimateRows = data || [];
@@ -435,8 +555,24 @@ export default function Products() {
           specification,
           automaticOrderNo:
             product.latest_kawasaki_order_no || sourceEstimate?.kawasaki_order_no || '',
+          automaticDeliveryDate: firstDeliveryDate(sourceEstimate?.delivery_schedule),
         };
       });
+
+      let entryRows = [];
+      if (productIds.length > 0) {
+        const { data, error: entryError } = await supabase
+          .from('product_price_change_entries')
+          .select(
+            'id, product_id, pdf_selected, order_no, delivery_date, quantity, unit_price, note, sort_order, created_at, updated_at',
+          )
+          .in('product_id', productIds)
+          .order('sort_order', { ascending: true })
+          .order('created_at', { ascending: true });
+
+        if (entryError) throw entryError;
+        entryRows = data || [];
+      }
 
       setRows(enriched);
       setDrafts(
@@ -446,22 +582,34 @@ export default function Products() {
             {
               unitPrice: row.unit_price ?? '',
               quantity: row.price_quantity ?? '',
-              changeSelected: Boolean(row.price_change_selected),
-              changeOrderNo:
-                row.price_change_order_no ?? row.automaticOrderNo ?? '',
-              changeUnitPrice:
-                row.price_change_unit_price ?? row.unit_price ?? '',
-              changeQuantity:
-                row.price_change_quantity ?? row.price_quantity ?? '',
-              changeNote: row.price_change_note ?? '',
             },
           ]),
         ),
       );
+
+      setChangeEntries(
+        entryRows.map((entry) => ({
+          clientKey: entry.id,
+          id: entry.id,
+          productId: entry.product_id,
+          pdfSelected: Boolean(entry.pdf_selected),
+          orderNo: entry.order_no ?? '',
+          deliveryDate: entry.delivery_date ?? '',
+          quantity: entry.quantity ?? '',
+          unitPrice: entry.unit_price ?? '',
+          note: entry.note ?? '',
+          sortOrder: Number(entry.sort_order || 0),
+          isNew: false,
+          dirty: false,
+        })),
+      );
     } catch (loadError) {
       // eslint-disable-next-line no-console
       console.error(loadError);
-      setError(loadError?.message || '単価・価格変更情報の取得に失敗しました');
+      setError(
+        loadError?.message ||
+          '単価・価格変更情報の取得に失敗しました。先に追加SQLを実行してください。',
+      );
     } finally {
       setLoading(false);
     }
@@ -470,6 +618,11 @@ export default function Products() {
   useEffect(() => {
     load();
   }, [load]);
+
+  const productMap = useMemo(
+    () => new Map(rows.map((row) => [row.id, row])),
+    [rows],
+  );
 
   const updateDraft = (productId, patch) => {
     setDrafts((previous) => ({
@@ -481,81 +634,159 @@ export default function Products() {
     }));
   };
 
+  const updateChangeEntry = (clientKey, patch) => {
+    setChangeEntries((previous) =>
+      previous.map((entry) =>
+        entry.clientKey === clientKey
+          ? { ...entry, ...patch, dirty: true }
+          : entry,
+      ),
+    );
+  };
+
   const filteredRows = useMemo(() => {
-    const keyword = query.trim().toLowerCase();
+    const keyword = masterQuery.trim().toLowerCase();
     if (!keyword) return rows;
 
-    return rows.filter((row) => {
-      const draft = drafts[row.id] || {};
-      return `${row.product_code} ${row.name || ''} ${productTypeLabel(row.product_type)} ${
-        draft.changeOrderNo || row.automaticOrderNo || ''
-      } ${row.specification || ''}`
+    return rows.filter((row) =>
+      `${row.product_code} ${row.name || ''} ${productTypeLabel(row.product_type)} ${
+        row.automaticOrderNo || ''
+      } ${row.automaticDeliveryDate || ''} ${row.specification || ''}`
         .toLowerCase()
-        .includes(keyword);
-    });
-  }, [drafts, query, rows]);
+        .includes(keyword),
+    );
+  }, [masterQuery, rows]);
 
-  const buildUpdatePayload = (row) => {
+  const enrichedChangeEntries = useMemo(
+    () =>
+      changeEntries
+        .map((entry) => ({
+          ...entry,
+          product: productMap.get(entry.productId) || null,
+        }))
+        .filter((entry) => entry.product),
+    [changeEntries, productMap],
+  );
+
+  const filteredChangeEntries = useMemo(() => {
+    const keyword = changeQuery.trim().toLowerCase();
+    if (!keyword) return enrichedChangeEntries;
+
+    return enrichedChangeEntries.filter((entry) =>
+      `${entry.orderNo || ''} ${entry.deliveryDate || ''} ${entry.product?.product_code || ''} ${
+        entry.product?.name || ''
+      } ${productTypeLabel(entry.product?.product_type)} ${entry.product?.specification || ''} ${
+        entry.note || ''
+      }`
+        .toLowerCase()
+        .includes(keyword),
+    );
+  }, [changeQuery, enrichedChangeEntries]);
+
+  useEffect(() => {
+    setMasterPage(1);
+  }, [masterQuery, masterPageSize]);
+
+  useEffect(() => {
+    setChangePage(1);
+  }, [changeQuery, changePageSize]);
+
+  useEffect(() => {
+    const maxPage = pageCountFor(filteredRows, masterPageSize);
+    if (masterPage > maxPage) setMasterPage(maxPage);
+  }, [filteredRows, masterPage, masterPageSize]);
+
+  useEffect(() => {
+    const maxPage = pageCountFor(filteredChangeEntries, changePageSize);
+    if (changePage > maxPage) setChangePage(maxPage);
+  }, [changePage, changePageSize, filteredChangeEntries]);
+
+  const pagedRows = useMemo(
+    () => paginate(filteredRows, masterPage, masterPageSize),
+    [filteredRows, masterPage, masterPageSize],
+  );
+
+  const pagedChangeEntries = useMemo(
+    () => paginate(filteredChangeEntries, changePage, changePageSize),
+    [changePage, changePageSize, filteredChangeEntries],
+  );
+
+  const buildProductUpdatePayload = (row) => {
     const draft = drafts[row.id] || {};
     const unitPriceText = String(draft.unitPrice ?? '').trim();
     const quantityText = String(draft.quantity ?? '').trim();
-    const changeUnitText = String(draft.changeUnitPrice ?? '').trim();
-    const changeQuantityText = String(draft.changeQuantity ?? '').trim();
 
     return {
       unit_price: unitPriceText === '' ? null : Math.max(0, safeNumber(unitPriceText)),
-      price_quantity:
-        quantityText === '' ? null : nonNegativeInteger(quantityText),
-      price_change_selected: Boolean(draft.changeSelected),
-      price_change_order_no:
-        String(draft.changeOrderNo || '').trim() || null,
-      price_change_unit_price:
-        changeUnitText === '' ? null : Math.max(0, safeNumber(changeUnitText)),
-      price_change_quantity:
-        changeQuantityText === '' ? null : nonNegativeInteger(changeQuantityText),
-      price_change_note: String(draft.changeNote || '').trim() || null,
-      price_change_updated_at: Boolean(draft.changeSelected)
-        ? new Date().toISOString()
-        : row.price_change_updated_at,
+      price_quantity: quantityText === '' ? null : nonNegativeInteger(quantityText),
     };
   };
 
-  const saveRow = async (row) => {
-    const { error: updateError } = await supabase
+  const saveProductRow = async (row) => {
+    const { data, error: updateError } = await supabase
       .from('products')
-      .update(buildUpdatePayload(row))
-      .eq('id', row.id);
+      .update(buildProductUpdatePayload(row))
+      .eq('id', row.id)
+      .select(
+        'id, unit_price, price_quantity, initial_unit_price, initial_price_quantity, updated_at',
+      )
+      .single();
 
     if (updateError) throw updateError;
+    return data;
   };
 
-  const handleSaveRow = async (row) => {
+  const applySavedProducts = (savedRows) => {
+    const savedMap = new Map(savedRows.map((saved) => [saved.id, saved]));
+
+    setRows((previous) =>
+      previous.map((row) => {
+        const saved = savedMap.get(row.id);
+        return saved ? { ...row, ...saved } : row;
+      }),
+    );
+
+    setDrafts((previous) => {
+      const next = { ...previous };
+      savedRows.forEach((saved) => {
+        next[saved.id] = {
+          ...(next[saved.id] || {}),
+          unitPrice: saved.unit_price ?? '',
+          quantity: saved.price_quantity ?? '',
+        };
+      });
+      return next;
+    });
+  };
+
+  const handleSaveProductRow = async (row) => {
     setLoading(true);
     clearMessages();
 
     try {
-      await saveRow(row);
-      await load();
-      setSuccess(`${row.product_code} の単価・価格変更設定を保存しました`);
+      const saved = await saveProductRow(row);
+      applySavedProducts([saved]);
+      setSuccess(`${row.product_code} の単価・数量を保存しました`);
     } catch (saveError) {
       // eslint-disable-next-line no-console
       console.error(saveError);
-      setError(saveError?.message || '保存に失敗しました');
+      setError(saveError?.message || '単価・数量の保存に失敗しました');
     } finally {
       setLoading(false);
     }
   };
 
-  const saveAll = async () => {
+  const saveAllProducts = async () => {
     setLoading(true);
     clearMessages();
 
     try {
+      const savedRows = [];
       for (const row of filteredRows) {
-        await saveRow(row);
+        savedRows.push(await saveProductRow(row));
       }
-      await load();
-      setSuccess('表示中の商品を一括保存しました');
+      applySavedProducts(savedRows);
+      setSuccess('絞り込み対象の商品を一括保存しました');
     } catch (saveError) {
       // eslint-disable-next-line no-console
       console.error(saveError);
@@ -565,51 +796,279 @@ export default function Products() {
     }
   };
 
-  const copyEstimateValuesToChange = (row) => {
+  const nextSortOrder = useMemo(
+    () =>
+      changeEntries.reduce(
+        (maximum, entry) => Math.max(maximum, Number(entry.sortOrder || 0)),
+        0,
+      ) + 10,
+    [changeEntries],
+  );
+
+  const addChangeEntryForProduct = (row) => {
     const draft = drafts[row.id] || {};
-    updateDraft(row.id, {
-      changeSelected: true,
-      changeOrderNo:
-        String(draft.changeOrderNo || row.automaticOrderNo || '').trim(),
-      changeUnitPrice: draft.unitPrice ?? row.unit_price ?? '',
-      changeQuantity: draft.quantity ?? row.price_quantity ?? '',
+    const entry = {
+      clientKey: createClientKey('price-change'),
+      id: null,
+      productId: row.id,
+      pdfSelected: true,
+      orderNo: row.automaticOrderNo || '',
+      deliveryDate: row.automaticDeliveryDate || '',
+      quantity: draft.quantity ?? row.price_quantity ?? '',
+      unitPrice: draft.unitPrice ?? row.unit_price ?? '',
+      note: '',
+      sortOrder: nextSortOrder,
+      isNew: true,
+      dirty: true,
+    };
+
+    setChangeEntries((previous) => [entry, ...previous]);
+    setChangeQuery(row.product_code);
+    setChangePage(1);
+    setSuccess(`${row.product_code} の価格変更行を追加しました。注文番号・納品日等を修正して保存してください。`);
+  };
+
+  const duplicateChangeEntry = (entry) => {
+    const duplicate = {
+      ...entry,
+      clientKey: createClientKey('price-change-copy'),
+      id: null,
+      pdfSelected: true,
+      sortOrder: nextSortOrder,
+      isNew: true,
+      dirty: true,
+    };
+
+    setChangeEntries((previous) => {
+      const index = previous.findIndex((item) => item.clientKey === entry.clientKey);
+      if (index < 0) return [duplicate, ...previous];
+      const next = [...previous];
+      next.splice(index + 1, 0, duplicate);
+      return next;
+    });
+
+    setChangeQuery(entry.product?.product_code || '');
+    setChangePage(1);
+    setSuccess('行を複製しました。注文番号・納品日・数量等を修正して保存してください。');
+  };
+
+  const copyEstimateValuesToEntry = (entry) => {
+    const product = productMap.get(entry.productId);
+    if (!product) return;
+    const draft = drafts[product.id] || {};
+
+    updateChangeEntry(entry.clientKey, {
+      orderNo: entry.orderNo || product.automaticOrderNo || '',
+      deliveryDate: entry.deliveryDate || product.automaticDeliveryDate || '',
+      quantity: draft.quantity ?? product.price_quantity ?? '',
+      unitPrice: draft.unitPrice ?? product.unit_price ?? '',
+      pdfSelected: true,
     });
   };
 
-  const selectedChangeRows = useMemo(() => {
-    return rows
-      .map((row) => {
-        const draft = drafts[row.id] || {};
-        if (!draft.changeSelected) return null;
+  const changeEntryPayload = (entry) => ({
+    product_id: entry.productId,
+    pdf_selected: Boolean(entry.pdfSelected),
+    order_no: String(entry.orderNo || '').trim() || null,
+    delivery_date: String(entry.deliveryDate || '').trim() || null,
+    quantity: nonNegativeInteger(entry.quantity),
+    unit_price: Math.max(0, safeNumber(entry.unitPrice)),
+    note: String(entry.note || '').trim() || null,
+    sort_order: Number(entry.sortOrder || 0),
+  });
 
-        const quantity = nonNegativeInteger(draft.changeQuantity);
-        const unitPrice = Math.max(0, safeNumber(draft.changeUnitPrice));
-        const orderNo = String(
-          draft.changeOrderNo || row.automaticOrderNo || '',
-        ).trim();
+  const persistChangeEntry = async (entry) => {
+    if (entry.id) {
+      const { data, error: updateError } = await supabase
+        .from('product_price_change_entries')
+        .update(changeEntryPayload(entry))
+        .eq('id', entry.id)
+        .select(
+          'id, product_id, pdf_selected, order_no, delivery_date, quantity, unit_price, note, sort_order, created_at, updated_at',
+        )
+        .single();
+
+      if (updateError) throw updateError;
+      return data;
+    }
+
+    const { data, error: insertError } = await supabase
+      .from('product_price_change_entries')
+      .insert(changeEntryPayload(entry))
+      .select(
+        'id, product_id, pdf_selected, order_no, delivery_date, quantity, unit_price, note, sort_order, created_at, updated_at',
+      )
+      .single();
+
+    if (insertError) throw insertError;
+    return data;
+  };
+
+  const applyPersistedEntry = (clientKey, saved) => {
+    setChangeEntries((previous) =>
+      previous.map((entry) =>
+        entry.clientKey === clientKey
+          ? {
+              clientKey: saved.id,
+              id: saved.id,
+              productId: saved.product_id,
+              pdfSelected: Boolean(saved.pdf_selected),
+              orderNo: saved.order_no ?? '',
+              deliveryDate: saved.delivery_date ?? '',
+              quantity: saved.quantity ?? '',
+              unitPrice: saved.unit_price ?? '',
+              note: saved.note ?? '',
+              sortOrder: Number(saved.sort_order || 0),
+              isNew: false,
+              dirty: false,
+            }
+          : entry,
+      ),
+    );
+  };
+
+  const handleSaveChangeEntry = async (entry) => {
+    setLoading(true);
+    clearMessages();
+
+    try {
+      const saved = await persistChangeEntry(entry);
+      applyPersistedEntry(entry.clientKey, saved);
+      const product = productMap.get(entry.productId);
+      setSuccess(`${product?.product_code || '価格変更行'} を保存しました`);
+    } catch (saveError) {
+      // eslint-disable-next-line no-console
+      console.error(saveError);
+      setError(saveError?.message || '価格変更行の保存に失敗しました');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const saveFilteredChangeEntries = async () => {
+    const targets = filteredChangeEntries.filter((entry) => entry.dirty || entry.isNew);
+    if (targets.length === 0) {
+      setSuccess('保存が必要な価格変更行はありません');
+      return;
+    }
+
+    setLoading(true);
+    clearMessages();
+
+    try {
+      const savedByClientKey = new Map();
+      for (const entry of targets) {
+        const saved = await persistChangeEntry(entry);
+        savedByClientKey.set(entry.clientKey, saved);
+      }
+
+      setChangeEntries((previous) =>
+        previous.map((entry) => {
+          const saved = savedByClientKey.get(entry.clientKey);
+          if (!saved) return entry;
+          return {
+            clientKey: saved.id,
+            id: saved.id,
+            productId: saved.product_id,
+            pdfSelected: Boolean(saved.pdf_selected),
+            orderNo: saved.order_no ?? '',
+            deliveryDate: saved.delivery_date ?? '',
+            quantity: saved.quantity ?? '',
+            unitPrice: saved.unit_price ?? '',
+            note: saved.note ?? '',
+            sortOrder: Number(saved.sort_order || 0),
+            isNew: false,
+            dirty: false,
+          };
+        }),
+      );
+
+      setSuccess(`${targets.length}件の価格変更行を保存しました`);
+    } catch (saveError) {
+      // eslint-disable-next-line no-console
+      console.error(saveError);
+      setError(saveError?.message || '価格変更行の一括保存に失敗しました');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const removeChangeEntry = async (entry) => {
+    const product = productMap.get(entry.productId);
+    const label = `${product?.product_code || ''} ${entry.orderNo || ''}`.trim();
+
+    if (!window.confirm(`${label || 'この価格変更行'}を削除します。よろしいですか？`)) {
+      return;
+    }
+
+    if (!entry.id) {
+      setChangeEntries((previous) =>
+        previous.filter((item) => item.clientKey !== entry.clientKey),
+      );
+      setSuccess('未保存の複製行を削除しました');
+      return;
+    }
+
+    setLoading(true);
+    clearMessages();
+
+    try {
+      const { error: deleteError } = await supabase
+        .from('product_price_change_entries')
+        .delete()
+        .eq('id', entry.id);
+
+      if (deleteError) throw deleteError;
+
+      setChangeEntries((previous) =>
+        previous.filter((item) => item.clientKey !== entry.clientKey),
+      );
+      setSuccess('価格変更行を削除しました');
+    } catch (deleteError) {
+      // eslint-disable-next-line no-console
+      console.error(deleteError);
+      setError(deleteError?.message || '価格変更行の削除に失敗しました');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const selectedChangeRows = useMemo(() => {
+    return enrichedChangeEntries
+      .filter((entry) => entry.pdfSelected)
+      .map((entry) => {
+        const quantity = nonNegativeInteger(entry.quantity);
+        const unitPrice = Math.max(0, safeNumber(entry.unitPrice));
 
         return {
-          id: row.id,
-          orderNo,
-          productCode: row.product_code,
-          productName: row.name || '',
-          productTypeLabel: productTypeLabel(row.product_type),
-          specification: row.specification || '-',
+          id: entry.id || entry.clientKey,
+          orderNo: String(entry.orderNo || '').trim(),
+          deliveryDate: String(entry.deliveryDate || '').trim(),
+          productCode: entry.product.product_code,
+          productName: entry.product.name || '',
+          productTypeLabel: productTypeLabel(entry.product.product_type),
+          specification: entry.product.specification || '-',
           quantity,
           unitPrice,
           amount: quantity * unitPrice,
-          note: String(draft.changeNote || '').trim(),
+          note: String(entry.note || '').trim(),
         };
       })
-      .filter(Boolean)
       .sort((left, right) => {
         if (!left.orderNo && right.orderNo) return 1;
         if (left.orderNo && !right.orderNo) return -1;
+
         const orderComparison = naturalCompare(left.orderNo, right.orderNo);
         if (orderComparison !== 0) return orderComparison;
+
+        if (!left.deliveryDate && right.deliveryDate) return 1;
+        if (left.deliveryDate && !right.deliveryDate) return -1;
+        const dateComparison = String(left.deliveryDate).localeCompare(String(right.deliveryDate));
+        if (dateComparison !== 0) return dateComparison;
+
         return naturalCompare(left.productCode, right.productCode);
       });
-  }, [drafts, rows]);
+  }, [enrichedChangeEntries]);
 
   const priceChangePages = useMemo(
     () => chunkRows(selectedChangeRows, PRICE_CHANGE_ROWS_PER_PAGE),
@@ -663,7 +1122,7 @@ export default function Products() {
 
   const downloadPriceChangePdf = async () => {
     if (selectedChangeRows.length === 0) {
-      setError('価格変更一覧PDFへ載せる商品を1件以上選択してください');
+      setError('価格変更一覧PDFへ載せる行を1件以上選択してください');
       return;
     }
 
@@ -726,45 +1185,12 @@ export default function Products() {
             単価登録【数量・商品別単価】
           </Typography>
           <Typography variant="body2" sx={{ mt: 0.5, color: 'text.secondary' }}>
-            見積作成で保存した「見積り用の数量」と、見積合計を数量で割った単価を自動反映します。必要に応じて手動修正できます。
+            見積作成で保存した「見積り用の数量」と、見積合計を数量で割った単価を自動反映します。価格変更行は同一品番を複数作成でき、注文番号・納品日・数量ごとに管理できます。
           </Typography>
         </Box>
 
         {error && <Alert severity="error">{error}</Alert>}
         {success && <Alert severity="success">{success}</Alert>}
-
-        <Paper sx={{ p: 2 }}>
-          <Stack direction={{ xs: 'column', lg: 'row' }} spacing={1.5}>
-            <TextField
-              fullWidth
-              label="品番・商品名・注文番号・仕様で絞り込み"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-
-            {isStaff && (
-              <Button variant="contained" onClick={saveAll} disabled={loading}>
-                表示中を一括保存
-              </Button>
-            )}
-
-            <Button variant="outlined" onClick={downloadPriceListPdf} disabled={loading}>
-              単価一覧PDF
-            </Button>
-
-            <Button
-              variant="outlined"
-              onClick={downloadPriceChangePdf}
-              disabled={loading || selectedChangeRows.length === 0}
-            >
-              価格変更一覧PDF（{selectedChangeRows.length}件）
-            </Button>
-
-            <Button variant="outlined" onClick={load} disabled={loading}>
-              再読み込み
-            </Button>
-          </Stack>
-        </Paper>
 
         {loading && (
           <Stack direction="row" spacing={1} alignItems="center">
@@ -775,17 +1201,42 @@ export default function Products() {
 
         <Paper sx={{ p: 2 }}>
           <Stack spacing={1.5}>
+            <Stack direction={{ xs: 'column', xl: 'row' }} spacing={1.5}>
+              <TextField
+                fullWidth
+                label="現在単価：品番・商品名・注文番号・納品日・仕様で絞り込み"
+                value={masterQuery}
+                onChange={(event) => setMasterQuery(event.target.value)}
+              />
+
+              {isStaff && (
+                <Button variant="contained" onClick={saveAllProducts} disabled={loading}>
+                  絞り込み対象を一括保存
+                </Button>
+              )}
+
+              <Button variant="outlined" onClick={downloadPriceListPdf} disabled={loading}>
+                単価一覧PDF
+              </Button>
+
+              <Button variant="outlined" onClick={load} disabled={loading}>
+                再読み込み
+              </Button>
+            </Stack>
+
+            <Divider />
+
             <Box>
               <Typography variant="h6" fontWeight={900}>
                 現在の単価・数量
               </Typography>
               <Typography variant="body2" color="text.secondary">
-                見積PDF設定を保存すると自動更新されます。調整が必要な場合は、この表で直接修正して保存してください。
+                100品番を超えても検索・ページ切替で管理できます。「価格変更行を追加」で、その品番の提出行を作成します。
               </Typography>
             </Box>
 
-            <Box sx={{ overflowX: 'auto' }}>
-              <Table size="small" sx={{ minWidth: 1080 }}>
+            <Box sx={{ overflow: 'auto', maxHeight: 660, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
+              <Table stickyHeader size="small" sx={{ minWidth: 1250 }}>
                 <TableHead>
                   <TableRow>
                     <TableCell>品番</TableCell>
@@ -799,7 +1250,7 @@ export default function Products() {
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {filteredRows.map((row) => {
+                  {pagedRows.map((row) => {
                     const draft = drafts[row.id] || {};
                     return (
                       <TableRow key={row.id} hover>
@@ -823,7 +1274,7 @@ export default function Products() {
                             InputProps={{ readOnly: !isStaff }}
                           />
                         </TableCell>
-                        <TableCell sx={{ minWidth: 160 }}>
+                        <TableCell sx={{ minWidth: 150 }}>
                           <TextField
                             size="small"
                             value={draft.quantity ?? ''}
@@ -835,191 +1286,23 @@ export default function Products() {
                             InputProps={{ readOnly: !isStaff }}
                           />
                         </TableCell>
-                        <TableCell sx={{ minWidth: 280 }}>
-                          <Typography variant="body2">{row.specification || '-'}</Typography>
-                        </TableCell>
-                        <TableCell align="right">
-                          {isStaff ? (
-                            <Button
-                              size="small"
-                              variant="outlined"
-                              onClick={() => handleSaveRow(row)}
-                              disabled={loading}
-                            >
-                              保存
-                            </Button>
-                          ) : (
-                            <Typography variant="caption" color="text.secondary">
-                              閲覧のみ
-                            </Typography>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-
-                  {filteredRows.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={8} sx={{ textAlign: 'center', color: 'text.secondary' }}>
-                        計画書登録済みの商品がありません。
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-            </Box>
-          </Stack>
-        </Paper>
-
-        <Paper sx={{ p: 2 }}>
-          <Stack spacing={1.5}>
-            <Stack
-              direction={{ xs: 'column', md: 'row' }}
-              spacing={1}
-              alignItems={{ md: 'center' }}
-            >
-              <Box sx={{ flex: 1 }}>
-                <Typography variant="h6" fontWeight={900}>
-                  価格変更一覧PDFの対象設定
-                </Typography>
-                <Typography variant="body2" color="text.secondary">
-                  価格変更届へ載せる商品を選択し、注文番号・変更数量・変更単価を確認または修正します。PDFは注文番号を英字・数字の自然順で並べます。
-                </Typography>
-              </Box>
-              <Chip
-                color={selectedChangeRows.length > 0 ? 'primary' : 'default'}
-                label={`PDF対象 ${selectedChangeRows.length}件`}
-              />
-            </Stack>
-
-            <Box sx={{ overflowX: 'auto' }}>
-              <Table size="small" sx={{ minWidth: 1580 }}>
-                <TableHead>
-                  <TableRow>
-                    <TableCell>対象</TableCell>
-                    <TableCell>注文番号</TableCell>
-                    <TableCell>品番・商品名</TableCell>
-                    <TableCell>仕様</TableCell>
-                    <TableCell>初回単価</TableCell>
-                    <TableCell>変更数量</TableCell>
-                    <TableCell>変更単価</TableCell>
-                    <TableCell>変更後金額</TableCell>
-                    <TableCell>備考</TableCell>
-                    <TableCell align="right">操作</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {filteredRows.map((row) => {
-                    const draft = drafts[row.id] || {};
-                    const changeQuantity = nonNegativeInteger(draft.changeQuantity);
-                    const changeUnitPrice = Math.max(0, safeNumber(draft.changeUnitPrice));
-                    const changeAmount = changeQuantity * changeUnitPrice;
-                    const enabled = Boolean(draft.changeSelected);
-
-                    return (
-                      <TableRow key={`change-${row.id}`} hover selected={enabled}>
-                        <TableCell>
-                          <FormControlLabel
-                            control={
-                              <Checkbox
-                                checked={enabled}
-                                onChange={(event) =>
-                                  updateDraft(row.id, {
-                                    changeSelected: event.target.checked,
-                                  })
-                                }
-                                disabled={!isStaff}
-                              />
-                            }
-                            label={enabled ? '選択中' : '未選択'}
-                          />
-                        </TableCell>
-
-                        <TableCell sx={{ minWidth: 210 }}>
-                          <TextField
-                            size="small"
-                            value={draft.changeOrderNo ?? ''}
-                            onChange={(event) =>
-                              updateDraft(row.id, { changeOrderNo: event.target.value })
-                            }
-                            placeholder={row.automaticOrderNo || '注文番号を入力'}
-                            fullWidth
-                            disabled={!enabled || !isStaff}
-                          />
-                        </TableCell>
-
-                        <TableCell sx={{ minWidth: 210 }}>
-                          <Typography fontWeight={900}>{row.product_code}</Typography>
-                          <Typography variant="caption" color="text.secondary">
-                            {row.name || '-'} / {productTypeLabel(row.product_type)}
-                          </Typography>
-                        </TableCell>
-
                         <TableCell sx={{ minWidth: 300 }}>
                           <Typography variant="body2">{row.specification || '-'}</Typography>
                         </TableCell>
-
-                        <TableCell sx={{ minWidth: 120 }}>
-                          {row.initial_unit_price == null
-                            ? '-'
-                            : `@${formatUnitPrice(row.initial_unit_price)}円`}
-                        </TableCell>
-
-                        <TableCell sx={{ minWidth: 150 }}>
-                          <TextField
-                            size="small"
-                            value={draft.changeQuantity ?? ''}
-                            onChange={(event) =>
-                              updateDraft(row.id, { changeQuantity: event.target.value })
-                            }
-                            fullWidth
-                            disabled={!enabled || !isStaff}
-                          />
-                        </TableCell>
-
-                        <TableCell sx={{ minWidth: 150 }}>
-                          <TextField
-                            size="small"
-                            value={draft.changeUnitPrice ?? ''}
-                            onChange={(event) =>
-                              updateDraft(row.id, { changeUnitPrice: event.target.value })
-                            }
-                            fullWidth
-                            disabled={!enabled || !isStaff}
-                          />
-                        </TableCell>
-
-                        <TableCell sx={{ minWidth: 135, fontWeight: 900 }}>
-                          {yen(changeAmount)}
-                        </TableCell>
-
-                        <TableCell sx={{ minWidth: 220 }}>
-                          <TextField
-                            size="small"
-                            value={draft.changeNote ?? ''}
-                            onChange={(event) =>
-                              updateDraft(row.id, { changeNote: event.target.value })
-                            }
-                            placeholder="変更理由など（任意）"
-                            fullWidth
-                            disabled={!enabled || !isStaff}
-                          />
-                        </TableCell>
-
                         <TableCell align="right" sx={{ minWidth: 250 }}>
                           {isStaff ? (
-                            <Stack direction="row" spacing={1} justifyContent="flex-end">
+                            <Stack direction="row" spacing={0.8} justifyContent="flex-end">
                               <Button
                                 size="small"
                                 variant="outlined"
-                                onClick={() => copyEstimateValuesToChange(row)}
+                                onClick={() => addChangeEntryForProduct(row)}
                               >
-                                見積値を反映
+                                価格変更行を追加
                               </Button>
                               <Button
                                 size="small"
                                 variant="outlined"
-                                onClick={() => handleSaveRow(row)}
+                                onClick={() => handleSaveProductRow(row)}
                                 disabled={loading}
                               >
                                 保存
@@ -1034,9 +1317,283 @@ export default function Products() {
                       </TableRow>
                     );
                   })}
+
+                  {pagedRows.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={8} sx={{ textAlign: 'center', color: 'text.secondary' }}>
+                        計画書登録済みの商品がありません。
+                      </TableCell>
+                    </TableRow>
+                  )}
                 </TableBody>
               </Table>
             </Box>
+
+            <PageControls
+              count={filteredRows.length}
+              page={masterPage}
+              pageSize={masterPageSize}
+              onPageChange={setMasterPage}
+              onPageSizeChange={setMasterPageSize}
+              label="現在単価一覧"
+            />
+          </Stack>
+        </Paper>
+
+        <Paper sx={{ p: 2 }}>
+          <Stack spacing={1.5}>
+            <Stack
+              direction={{ xs: 'column', lg: 'row' }}
+              spacing={1.2}
+              alignItems={{ lg: 'center' }}
+            >
+              <Box sx={{ flex: 1 }}>
+                <Typography variant="h6" fontWeight={900}>
+                  価格変更一覧PDFの対象行
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  注文番号と品番の間に「納品日」を保存・表示します。同じ品番を複製し、注文番号・納品日・数量を変えて複数行でPDFへ出力できます。
+                </Typography>
+              </Box>
+
+              <Chip
+                color={selectedChangeRows.length > 0 ? 'primary' : 'default'}
+                label={`PDF対象 ${selectedChangeRows.length}件`}
+              />
+
+              {isStaff && (
+                <Button variant="contained" onClick={saveFilteredChangeEntries} disabled={loading}>
+                  絞り込み対象の未保存行を一括保存
+                </Button>
+              )}
+
+              <Button
+                variant="outlined"
+                onClick={downloadPriceChangePdf}
+                disabled={loading || selectedChangeRows.length === 0}
+              >
+                価格変更一覧PDF（{selectedChangeRows.length}件）
+              </Button>
+            </Stack>
+
+            <TextField
+              fullWidth
+              label="価格変更行：注文番号・納品日・品番・商品名・仕様・備考で絞り込み"
+              value={changeQuery}
+              onChange={(event) => setChangeQuery(event.target.value)}
+            />
+
+            <Box sx={{ overflow: 'auto', maxHeight: 760, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
+              <Table stickyHeader size="small" sx={{ minWidth: 1900 }}>
+                <TableHead>
+                  <TableRow>
+                    <TableCell>対象</TableCell>
+                    <TableCell>注文番号</TableCell>
+                    <TableCell>納品日</TableCell>
+                    <TableCell>品番・商品名</TableCell>
+                    <TableCell>仕様</TableCell>
+                    <TableCell>初回単価</TableCell>
+                    <TableCell>変更数量</TableCell>
+                    <TableCell>変更単価</TableCell>
+                    <TableCell>変更後金額</TableCell>
+                    <TableCell>備考</TableCell>
+                    <TableCell align="right">操作</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {pagedChangeEntries.map((entry) => {
+                    const product = entry.product;
+                    const quantity = nonNegativeInteger(entry.quantity);
+                    const unitPrice = Math.max(0, safeNumber(entry.unitPrice));
+                    const amount = quantity * unitPrice;
+
+                    return (
+                      <TableRow
+                        key={entry.clientKey}
+                        hover
+                        selected={Boolean(entry.pdfSelected)}
+                        sx={entry.isNew ? { '& td': { bgcolor: 'rgba(77, 208, 225, 0.07)' } } : undefined}
+                      >
+                        <TableCell sx={{ minWidth: 125 }}>
+                          <Stack spacing={0.4}>
+                            <FormControlLabel
+                              control={
+                                <Checkbox
+                                  checked={Boolean(entry.pdfSelected)}
+                                  onChange={(event) =>
+                                    updateChangeEntry(entry.clientKey, {
+                                      pdfSelected: event.target.checked,
+                                    })
+                                  }
+                                  disabled={!isStaff}
+                                />
+                              }
+                              label={entry.pdfSelected ? 'PDF対象' : '対象外'}
+                            />
+                            {(entry.isNew || entry.dirty) && (
+                              <Chip
+                                size="small"
+                                color="warning"
+                                variant="outlined"
+                                label={entry.isNew ? '新規・未保存' : '変更あり'}
+                              />
+                            )}
+                          </Stack>
+                        </TableCell>
+
+                        <TableCell sx={{ minWidth: 190 }}>
+                          <TextField
+                            size="small"
+                            value={entry.orderNo}
+                            onChange={(event) =>
+                              updateChangeEntry(entry.clientKey, { orderNo: event.target.value })
+                            }
+                            placeholder={product.automaticOrderNo || '例：WA001'}
+                            fullWidth
+                            InputProps={{ readOnly: !isStaff }}
+                          />
+                        </TableCell>
+
+                        <TableCell sx={{ minWidth: 175 }}>
+                          <TextField
+                            type="date"
+                            size="small"
+                            value={entry.deliveryDate}
+                            onChange={(event) =>
+                              updateChangeEntry(entry.clientKey, {
+                                deliveryDate: event.target.value,
+                              })
+                            }
+                            fullWidth
+                            InputLabelProps={{ shrink: true }}
+                            InputProps={{ readOnly: !isStaff }}
+                          />
+                        </TableCell>
+
+                        <TableCell sx={{ minWidth: 220 }}>
+                          <Typography fontWeight={900}>{product.product_code}</Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            {product.name || '-'} / {productTypeLabel(product.product_type)}
+                          </Typography>
+                        </TableCell>
+
+                        <TableCell sx={{ minWidth: 310 }}>
+                          <Typography variant="body2">{product.specification || '-'}</Typography>
+                        </TableCell>
+
+                        <TableCell sx={{ minWidth: 120 }}>
+                          {product.initial_unit_price == null
+                            ? '-'
+                            : `@${formatUnitPrice(product.initial_unit_price)}円`}
+                        </TableCell>
+
+                        <TableCell sx={{ minWidth: 145 }}>
+                          <TextField
+                            size="small"
+                            value={entry.quantity}
+                            onChange={(event) =>
+                              updateChangeEntry(entry.clientKey, { quantity: event.target.value })
+                            }
+                            fullWidth
+                            InputProps={{ readOnly: !isStaff }}
+                          />
+                        </TableCell>
+
+                        <TableCell sx={{ minWidth: 145 }}>
+                          <TextField
+                            size="small"
+                            value={entry.unitPrice}
+                            onChange={(event) =>
+                              updateChangeEntry(entry.clientKey, { unitPrice: event.target.value })
+                            }
+                            fullWidth
+                            InputProps={{ readOnly: !isStaff }}
+                          />
+                        </TableCell>
+
+                        <TableCell sx={{ minWidth: 130, fontWeight: 900 }}>
+                          {yen(amount)}
+                        </TableCell>
+
+                        <TableCell sx={{ minWidth: 230 }}>
+                          <TextField
+                            size="small"
+                            value={entry.note}
+                            onChange={(event) =>
+                              updateChangeEntry(entry.clientKey, { note: event.target.value })
+                            }
+                            placeholder="変更理由など（任意）"
+                            fullWidth
+                            InputProps={{ readOnly: !isStaff }}
+                          />
+                        </TableCell>
+
+                        <TableCell align="right" sx={{ minWidth: 360 }}>
+                          {isStaff ? (
+                            <Stack direction="row" spacing={0.7} justifyContent="flex-end">
+                              <Tooltip title="現在の見積単価・数量・最新注文番号・最初の納品日を反映します">
+                                <Button
+                                  size="small"
+                                  variant="outlined"
+                                  onClick={() => copyEstimateValuesToEntry(entry)}
+                                >
+                                  見積値を反映
+                                </Button>
+                              </Tooltip>
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                onClick={() => handleSaveChangeEntry(entry)}
+                                disabled={loading}
+                              >
+                                保存
+                              </Button>
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                onClick={() => duplicateChangeEntry(entry)}
+                              >
+                                複製
+                              </Button>
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                color="error"
+                                onClick={() => removeChangeEntry(entry)}
+                                disabled={loading}
+                              >
+                                削除
+                              </Button>
+                            </Stack>
+                          ) : (
+                            <Typography variant="caption" color="text.secondary">
+                              閲覧のみ
+                            </Typography>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+
+                  {pagedChangeEntries.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={11} sx={{ textAlign: 'center', color: 'text.secondary' }}>
+                        価格変更行がありません。上の「現在の単価・数量」から対象品番の「価格変更行を追加」を押してください。
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </Box>
+
+            <PageControls
+              count={filteredChangeEntries.length}
+              page={changePage}
+              pageSize={changePageSize}
+              onPageChange={setChangePage}
+              onPageSizeChange={setChangePageSize}
+              label="価格変更行一覧"
+            />
           </Stack>
         </Paper>
 
@@ -1098,7 +1655,7 @@ export default function Products() {
           </Box>
         </Box>
 
-        {/* 価格変更一覧PDF用。1ページずつA4固定で生成します。 */}
+        {/* 価格変更一覧PDF用 */}
         <Box sx={{ position: 'absolute', top: -99999, left: -99999 }}>
           <div ref={priceChangePdfRef}>
             {priceChangePages.map((pageRows, index) => (
