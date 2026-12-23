@@ -1012,15 +1012,15 @@ export default function OrderPlans() {
                 ① 計画書セットを選択
               </Typography>
               <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-                日付を選ぶと、画像・基本情報・全品番を一式で呼び出します。
+                計画書を選ぶと、画像・基本情報・全品番を一式で呼び出します。同じ日付の計画書も個別に選択できます。
               </Typography>
             </Box>
 
             <FormControl fullWidth>
-              <InputLabel id="saved-plan-label">保存済み日付</InputLabel>
+              <InputLabel id="saved-plan-label">保存済み計画書</InputLabel>
               <Select
                 labelId="saved-plan-label"
-                label="保存済み日付"
+                label="保存済み計画書"
                 value={selectedPlanId}
                 onChange={(event) => loadPlan(event.target.value)}
               >
@@ -1030,7 +1030,7 @@ export default function OrderPlans() {
                 {planList.map((plan) => (
                   <MenuItem key={plan.id} value={plan.id}>
                     {formatDateJa(plan.plan_date)}　
-                    {plan.title || '計画書（発注）'}
+                    {plan.title || '計画書（発注）'}　[{String(plan.id).slice(0, 8)}]
                   </MenuItem>
                 ))}
               </Select>

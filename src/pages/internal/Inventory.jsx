@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { supabase } from '../../supabaseClient.jsx';
 
@@ -102,12 +102,16 @@ export default function Inventory() {
   const [completionRows, setCompletionRows] = useState([]);
   const [shelfNumber, setShelfNumber] = useState('');
   const [inventoryMemo, setInventoryMemo] = useState('');
+  const [reserveQty, setReserveQty] = useState(0);
+  const [reserveInput, setReserveInput] = useState('');
+  const [savingReserve, setSavingReserve] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [busyLineId, setBusyLineId] = useState('');
   const [savingSetting, setSavingSetting] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const loadSequence = useRef(0);
 
   const clearMessages = () => {
     setError('');
@@ -129,15 +133,23 @@ export default function Inventory() {
   }, []);
 
   const loadProductContext = useCallback(async (product) => {
+    const sequence = ++loadSequence.current;
     if (!product?.id) {
       setPlanItem(null);
       setCompletionRows([]);
       setShelfNumber('');
       setInventoryMemo('');
-      return;
+      setReserveQty(0);
+      setReserveInput('');
+      setLoading(false);
+      return false;
     }
 
     setLoading(true);
+    setPlanItem(null);
+    setCompletionRows([]);
+    setReserveInput('');
+    setReserveQty(0);
     clearMessages();
 
     try {
@@ -167,6 +179,7 @@ export default function Inventory() {
         .order('updated_at', { ascending: false })
         .limit(1);
 
+      if (sequence !== loadSequence.current) return false;
       if (itemError) throw itemError;
       const latestItem = itemRows?.[0] || null;
       setPlanItem(latestItem);
@@ -182,25 +195,31 @@ export default function Inventory() {
           .eq('order_plan_item_id', latestItem.id)
           .order('completed_at', { ascending: true });
 
+        if (sequence !== loadSequence.current) return false;
         if (completionError) throw completionError;
         setCompletionRows(completions || []);
       }
 
       const { data: setting, error: settingError } = await supabase
         .from('inventory_product_settings')
-        .select('product_id, shelf_number, memo, updated_at')
+        .select('product_id, shelf_number, memo, reserve_qty, updated_at')
         .eq('product_id', product.id)
         .maybeSingle();
 
+      if (sequence !== loadSequence.current) return false;
       if (settingError) throw settingError;
       setShelfNumber(setting?.shelf_number || '');
       setInventoryMemo(setting?.memo || '');
+      setReserveQty(Number(setting?.reserve_qty || 0));
+      return true;
     } catch (loadError) {
+      if (sequence !== loadSequence.current) return false;
       // eslint-disable-next-line no-console
       console.error(loadError);
       setError(loadError?.message || '在庫情報の取得に失敗しました');
+      return false;
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
   }, []);
 
@@ -253,9 +272,9 @@ export default function Inventory() {
     (sum, row) => sum + safeInteger(row.delivered_qty),
     0,
   );
-  const rawStockQty = printOrderQty - deliveredQty;
+  const rawStockQty = printOrderQty + reserveQty - deliveredQty;
   const stockQty = Math.max(0, rawStockQty);
-  const allDelivered = printOrderQty > 0 && deliveredQty >= printOrderQty;
+  const allDelivered = printOrderQty > 0 && rawStockQty <= 0;
 
   const setDeliveryCompleted = async (scheduleRow, completed) => {
     if (!planItem?.id) return;
@@ -299,6 +318,41 @@ export default function Inventory() {
     }
   };
 
+  const saveReserve = async () => {
+    if (!selectedProduct?.id) return;
+    const normalized = String(reserveInput).trim()
+      .replace(/[０-９]/g, (character) => String.fromCharCode(character.charCodeAt(0) - 0xfee0))
+      .replace(/[，,]/g, '')
+      .replace(/[−－]/g, '-')
+      .replace(/＋/g, '+');
+    const delta = Number(normalized);
+    if (!/^[+-]?\d+$/.test(normalized) || !Number.isSafeInteger(delta) ||
+        delta === 0 || Math.abs(delta) > 2147483647) {
+      setError('予備部数は 10 または -10 のように、0以外の整数で入力してください。');
+      setSuccess('');
+      return;
+    }
+
+    setSavingReserve(true);
+    clearMessages();
+    try {
+      const { data, error: rpcError } = await supabase.rpc('adjust_inventory_reserve', {
+        p_product_id: selectedProduct.id,
+        p_delta: delta,
+      });
+      if (rpcError) throw rpcError;
+      setReserveQty(Number(data));
+      setReserveInput('');
+      setSuccess('予備部数を調整しました。');
+    } catch (saveError) {
+      // eslint-disable-next-line no-console
+      console.error(saveError);
+      setError(saveError?.message || '予備部数の調整に失敗しました');
+    } finally {
+      setSavingReserve(false);
+    }
+  };
+
   const saveSetting = async () => {
     if (!selectedProduct?.id) return;
 
@@ -335,7 +389,7 @@ export default function Inventory() {
             在庫管理（納品完了）
           </Typography>
           <Typography variant="body2" sx={{ mt: 0.5, color: 'text.secondary' }}>
-            計画書（発注）の印刷手配数から、日別に「納品済」とした数量だけを差し引いて現在在庫を表示します。
+            現在在庫は、印刷手配数 ＋ 予備 − 納品済数量で計算します。予備は品番ごとに加減算できます。
           </Typography>
         </Box>
 
@@ -347,6 +401,7 @@ export default function Inventory() {
             <Autocomplete
               options={products}
               value={selectedProduct}
+              disabled={savingReserve || savingSetting || Boolean(busyLineId)}
               onChange={(_event, value) => setSelectedProduct(value)}
               isOptionEqualToValue={(option, value) => option.id === value.id}
               getOptionLabel={(option) =>
@@ -365,7 +420,7 @@ export default function Inventory() {
             <Button
               variant="outlined"
               onClick={() => loadProductContext(selectedProduct)}
-              disabled={!selectedProduct || loading}
+              disabled={!selectedProduct || loading || savingReserve || savingSetting || Boolean(busyLineId)}
             >
               再読み込み
             </Button>
@@ -419,7 +474,7 @@ export default function Inventory() {
                     gridTemplateColumns: {
                       xs: '1fr',
                       sm: 'repeat(2, minmax(0, 1fr))',
-                      lg: 'repeat(4, minmax(0, 1fr))',
+                      lg: 'repeat(5, minmax(0, 1fr))',
                     },
                     gap: 1.5,
                   }}
@@ -430,6 +485,15 @@ export default function Inventory() {
                     </Typography>
                     <Typography variant="h4" fontWeight={900}>
                       {printOrderQty.toLocaleString('ja-JP')}冊
+                    </Typography>
+                  </Paper>
+
+                  <Paper variant="outlined" sx={{ p: 2 }}>
+                    <Typography variant="caption" color="text.secondary">
+                      予備
+                    </Typography>
+                    <Typography variant="h4" fontWeight={900}>
+                      {reserveQty.toLocaleString('ja-JP')}冊
                     </Typography>
                   </Paper>
 
@@ -446,6 +510,26 @@ export default function Inventory() {
                     variant="outlined"
                     sx={{ p: 2, borderColor: allDelivered ? 'success.main' : 'primary.main' }}
                   >
+                    <Stack spacing={1} sx={{ mb: 2 }}>
+                      <TextField
+                        size="small"
+                        label="予備部数追加"
+                        placeholder="例：10 / -10"
+                        value={reserveInput}
+                        onChange={(event) => setReserveInput(event.target.value)}
+                        disabled={savingReserve || loading}
+                        helperText="増加は正数、減少は負数"
+                        fullWidth
+                      />
+                      <Button
+                        variant="contained"
+                        size="small"
+                        onClick={saveReserve}
+                        disabled={savingReserve || savingSetting || Boolean(busyLineId) || loading || !reserveInput.trim()}
+                      >
+                        {savingReserve ? '保存中…' : '予備を調整'}
+                      </Button>
+                    </Stack>
                     <Typography variant="caption" color="text.secondary">
                       現在在庫
                     </Typography>
@@ -466,7 +550,7 @@ export default function Inventory() {
 
                 {rawStockQty < 0 && (
                   <Alert severity="warning">
-                    納品済数量が印刷手配数を{Math.abs(rawStockQty).toLocaleString('ja-JP')}冊上回っています。対象行の数量または納品済状態を確認してください。
+                    印刷手配数と予備の合計より納品済数量が{Math.abs(rawStockQty).toLocaleString('ja-JP')}冊多くなっています。予備と納品済状態を確認してください。
                   </Alert>
                 )}
               </Stack>
@@ -550,7 +634,7 @@ export default function Inventory() {
                                 variant="contained"
                                 color="success"
                                 onClick={() => setDeliveryCompleted(row, true)}
-                                disabled={completed || lineBusy}
+                                disabled={completed || Boolean(busyLineId) || savingReserve || savingSetting || loading}
                               >
                                 {lineBusy ? '処理中…' : '納品済'}
                               </Button>
@@ -559,7 +643,7 @@ export default function Inventory() {
                                 variant="outlined"
                                 color="warning"
                                 onClick={() => setDeliveryCompleted(row, false)}
-                                disabled={!completed || lineBusy}
+                                disabled={!completed || Boolean(busyLineId) || savingReserve || savingSetting || loading}
                               >
                                 納品済解除
                               </Button>
@@ -596,7 +680,7 @@ export default function Inventory() {
                   <Button
                     variant="contained"
                     onClick={saveSetting}
-                    disabled={savingSetting}
+                    disabled={savingSetting || savingReserve || Boolean(busyLineId) || loading}
                     sx={{ minWidth: 150 }}
                   >
                     {savingSetting ? '保存中…' : '保存'}
